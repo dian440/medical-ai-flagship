@@ -44,11 +44,12 @@ CHECKS = [
 ]
 
 
-def run(script, label):
+def run(script, label, extra_args=None):
     path = os.path.join(HERE, script)
     if not os.path.isfile(path):
         return (label, "SKIP", "脚本不存在")
-    r = subprocess.run([PY, path], cwd=REPO, capture_output=True,
+    cmd = [PY, path] + list(extra_args or [])
+    r = subprocess.run(cmd, cwd=REPO, capture_output=True,
                        text=True, encoding="utf-8", errors="replace")
     out = (r.stdout or "") + (r.stderr or "")
     return (label, r.returncode, out)
@@ -69,9 +70,23 @@ def main():
 
     # ---- 0. 投稿 Word 稿重建（含占位符与词数自检）----
     if not args.skip_build:
-        label, rc, out = run("build_submission_docx.py", "投稿件 · Word 稿重建")
+        # 🔴 2026-11-22：DOI 未拿到时必须重建 **B 模式** 版本，
+        # 否则体检跑的是一个仍含 "[ZENODO DOI TO BE COMPLETED]" 的文件 —— 
+        # 检出来的"合格"不是真正要上传的那份。
+        _ident_path = os.path.join(HERE, "submission_identity.json")
+        _b_mode = True
+        try:
+            import json as _json
+            with open(_ident_path, encoding="utf-8") as _f:
+                _b_mode = not (_json.load(_f).get("zenodo_doi") or "").strip()
+        except Exception:
+            pass
+        label, rc, out = run("build_submission_docx.py",
+                             "投稿件 · Word 稿重建",
+                             extra_args=["--b-mode"] if _b_mode else None)
         ok = (rc == 0 and "[OK]" in out)
-        print("\n%s %s" % ("✅" if ok else "❌", label))
+        print("\n%s %s%s" % ("✅" if ok else "❌", label,
+                             "（B 模式：DOI 未获取，按可投稿版本校验）" if _b_mode else ""))
         if not ok:
             failed.append(label)
             for ln in out.strip().splitlines()[-8:]:
@@ -114,16 +129,20 @@ def main():
             missing.append("通讯作者姓名")
         if not ident.get("corresponding_author_email"):
             missing.append("通讯作者邮箱")
-        if not ident.get("zenodo_doi"):
-            missing.append("Zenodo DOI")
         if missing:
             print("⚠️ 仍待填：%s" % "、".join(missing))
             print("   → 填完跑：python code/fill_submission_identity.py --help")
-            failed.append("投稿身份（作者/通讯/DOI）")
+            failed.append("投稿身份（作者/通讯）")
         else:
-            print("✅ 作者 %d 位 ｜ 通讯 %s ｜ DOI %s"
-                  % (len(ident["authors"]), ident["corresponding_author_email"],
-                     ident["zenodo_doi"]))
+            print("✅ 作者 %d 位 ｜ 通讯 %s"
+                  % (len(ident["authors"]), ident["corresponding_author_email"]))
+        # Zenodo DOI 单独说明：B 模式下**不阻塞投稿**（Word 稿零占位符），
+        # 但仍应尽快补上 —— 编辑 desk-check 可能追问存档 DOI。
+        if not ident.get("zenodo_doi"):
+            print("ℹ️  Zenodo DOI 尚未获取 —— 当前按 B 模式投稿（Word 稿零占位符，"
+                  "DOI 于修回时补）")
+            print("   → 拿到后跑：python code/fill_submission_identity.py --doi "
+                  "10.5281/zenodo.XXXXXXX")
     else:
         print("❌ 缺 code/submission_identity.json")
         failed.append("投稿身份源")

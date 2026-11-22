@@ -190,7 +190,7 @@ When the DOI has been assigned, replace the line above with the Zenodo record li
 
 ```bibtex
 @software{medai_flagship_1.0.1,
-  author    = {AUTHOR NAME TO BE FILLED (GitHub: dian440)},
+  author    = {孙浴滇},
   title     = {Class prevalence changes which chest radiograph dataset looks better: a cross-dataset audit of four publicly released classifiers},
   version   = {1.0.1},
   year      = {2026},

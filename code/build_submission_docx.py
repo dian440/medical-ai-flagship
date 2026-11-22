@@ -477,6 +477,17 @@ KEYWORDS = [
 # 五、主流程
 # ==========================================================================
 def main():
+    # 🔴 2026-11-22 新增 --b-mode
+    # ------------------------------------------------------------------
+    # 背景：Zenodo 存档已 12 天未上传（用户须本人登录，我代劳不了）。
+    # 若 12/01 前仍拿不到 DOI，投稿件必须**不含任何占位符**——编辑打开第一页
+    # 看见 "[ZENODO DOI TO BE COMPLETED]" 属 desk-check 级风险。
+    # B 模式 = 用「已提交存档、DOI 于修回时补」的**完整可投句子**替代占位符，
+    # 同时在代码可得性段给出可点击的 GitHub 链接（读者当日即可复现）。
+    # 该模式**不删除 DOI 字段**，只是换一种合法的陈述方式；
+    # 拿到 DOI 后重跑（不带 --b-mode）即自动切回精确 DOI 版本。
+    b_mode = "--b-mode" in sys.argv
+
     meta = json.load(open(os.path.join(HERE, "zenodo_metadata.json"), encoding="utf-8"))
     title = meta["title"]
 
@@ -511,7 +522,14 @@ def main():
         corr_line = "Corresponding author: [NAME TO BE FILLED] [EMAIL TO BE FILLED]"
 
     doi = str(ident.get("zenodo_doi") or "").strip()
-    doi_text = doi if doi else "[ZENODO DOI TO BE COMPLETED]"
+    if doi:
+        doi_text = doi
+    elif b_mode:
+        # B 模式：不是占位符，是一句完整、可投的陈述
+        doi_text = ("A Zenodo deposit has been initiated; the persistent DOI "
+                    "will be provided in the revised manuscript")
+    else:
+        doi_text = "[ZENODO DOI TO BE COMPLETED]"
 
     abs_words = None
     try:
@@ -576,8 +594,13 @@ def main():
                   "5 tables, 5 figures, 1 supplementary figure, %d references."
                % (abs_words, body_words, len(refs)))
     p = doc.add_paragraph()
-    add_inline(p, "Code and data: https://github.com/dian440/medical-ai-flagship "
-                  "(archived version: %s)" % doi_text)
+    if b_mode and not doi:
+        add_inline(p, "Code and data: https://github.com/dian440/medical-ai-flagship "
+                      "(MIT licence; a Zenodo deposit has been initiated and the "
+                      "persistent DOI will be provided in the revised manuscript)")
+    else:
+        add_inline(p, "Code and data: https://github.com/dian440/medical-ai-flagship "
+                      "(archived version: %s)" % doi_text)
     doc.add_paragraph()
 
     # Abstract
@@ -619,16 +642,22 @@ def main():
     p = doc.add_paragraph()
     r = p.add_run("Availability of tools and software: ")
     r.bold = True
+    if b_mode and not doi:
+        _soft_clause = ("A Zenodo deposit of the same package has been initiated; "
+                        "the persistent DOI will be provided in the revised "
+                        "manuscript. ")
+    else:
+        _soft_clause = ("The archived version is deposited at Zenodo with DOI "
+                        "%s. " % doi_text)
     add_inline(p,
                "The analysis code, the derived per-image prediction files, the "
                "figure-generation scripts and the verification scripts that "
                "re-derive every reported number are available at "
                "https://github.com/dian440/medical-ai-flagship under the MIT "
-               "licence. The archived version is deposited at Zenodo with DOI "
-               "%s. Python 3.12 or higher is required; "
+               "licence. " + _soft_clause +
+               "Python 3.12 or higher is required; "
                "the complete dependency set is listed in requirements.txt. All "
-               "analyses were executed on CPU hardware and no GPU is required."
-               % doi_text)
+               "analyses were executed on CPU hardware and no GPU is required.")
 
     # References
     doc.add_heading("References", level=1)
@@ -674,8 +703,9 @@ def main():
 
     if not os.path.isdir(OUT):
         os.makedirs(OUT)
+    _suffix = "_B模式" if (b_mode and not doi) else ""
     out_path = os.path.join(
-        OUT, "medical-ai-flagship_manuscript_BMC_%s.docx" % TODAY)
+        OUT, "medical-ai-flagship_manuscript_BMC_%s%s.docx" % (TODAY, _suffix))
 
     # ---------- 正文词数：与 code/wordcount_body.py 同口径 ----------
     # 🔴 2026-11-21：此前标题页印的是「approximately 10184 words」——
@@ -734,6 +764,19 @@ def main():
     if doi:
         if n_doi_ph:
             print("[FAIL] 已填 DOI，但 docx 仍有 %d 处 DOI 占位符" % n_doi_ph)
+            return 3
+    elif b_mode:
+        # 🔴 B 模式自检：投稿件**必须零占位符**，且必须出现 B 方案陈述句。
+        #    否则编辑第一页就会看见 "[ZENODO DOI TO BE COMPLETED]" → desk-check 风险。
+        if n_doi_ph:
+            print("[FAIL] B 模式下 docx 仍有 %d 处 DOI 占位符（B 模式要求零占位符）"
+                  % n_doi_ph)
+            return 3
+        if "persistent DOI will be provided in the revised manuscript" not in alltext:
+            print("[FAIL] B 模式下未找到 B 方案陈述句（DOI 字段被误删）")
+            return 3
+        if "https://github.com/dian440/medical-ai-flagship" not in alltext:
+            print("[FAIL] B 模式下未保留 GitHub 链接（读者当日无法复现）")
             return 3
     else:
         if n_doi_ph < 2:

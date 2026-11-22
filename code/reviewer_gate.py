@@ -338,7 +338,41 @@ def gate_manuscript():
                 r.add("NOTE", f"标题跨文件一致（{_canon}）", "无需处置", False)
 
         # DOI 占位符未替换 → 阻塞（DOI 拿到后才有意义）
-        if re.search(r"\[ZENODO DOI TO BE COMPLETED\]", m):
+        # 🔴 2026-11-22：改为**直接查真正上传的 .docx**，而不是查 md 源。
+        #    理由：md 是源（B 模式下它合法保留占位符，等 DOI 到了再替换）；
+        #    但编辑看到的是 Word 稿。B 模式下 Word 稿用完整陈述句替代占位符，
+        #    此时不该再报阻塞 —— 否则闸门会误报"还没准备好"，而文件其实已可投。
+        _docx_ph = 0
+        _docx_b = False
+        _docx_name = ""
+        # OUT = 02_旗舰项目/output（REPO 的上一级），不是 REPO/output
+        # 🔴 只查**最新那个** docx —— output/ 里存着历史版本（11-18/11-21…），
+        #    它们必然含占位符，但真正要上传的是最新生成的那一份。
+        _out_dir = os.path.join(os.path.dirname(REPO), "output")
+        if os.path.isdir(_out_dir):
+            _cands = [os.path.join(_out_dir, f) for f in os.listdir(_out_dir)
+                      if f.startswith("medical-ai-flagship_manuscript_BMC_")
+                      and f.endswith(".docx")]
+            if _cands:
+                _newest = max(_cands, key=os.path.getmtime)
+                _docx_name = os.path.basename(_newest)
+                try:
+                    import docx as _dx
+                    _d = _dx.Document(_newest)
+                    _t = "\n".join(p.text for p in _d.paragraphs)
+                    _docx_ph = len(re.findall(r"\[ZENODO DOI TO BE COMPLETED\]", _t))
+                    _docx_b = ("persistent DOI will be provided in the revised manuscript"
+                               in _t)
+                except Exception:
+                    pass
+        if _docx_ph:
+            r.add("MAJOR", f"投稿 Word 稿仍含 {_docx_ph} 处 Zenodo DOI 占位符",
+                  "拿到 DOI 后重跑 fill_submission_identity.py，或改用 --b-mode 重建", True)
+        elif _docx_b:
+            r.add("NOTE", "投稿 Word 稿已按 B 模式生成（零 DOI 占位符，"
+                          "DOI 于修回时补）",
+                  "可投稿；desk-check 若追问存档 DOI，在修回时补上即可", False)
+        elif re.search(r"\[ZENODO DOI TO BE COMPLETED\]", m):
             r.add("MAJOR", "数据可得性段仍含 Zenodo DOI 占位符",
                   "拿到 DOI 后替换，并建对应参考文献条目", True)
     # --- 参考文献占位 ---

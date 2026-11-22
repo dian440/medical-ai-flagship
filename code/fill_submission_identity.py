@@ -171,9 +171,16 @@ def _fill_doi_in_docs(doi):
     return changed
 
 
-def rebuild():
-    """重建 Word 稿。返回 True 表示成功且无占位符残留。"""
-    r = subprocess.run([sys.executable, BUILD], cwd=REPO,
+def rebuild(b_mode=False):
+    """重建 Word 稿。返回 True 表示成功且无占位符残留。
+
+    🔴 2026-11-22：DOI 还没拿到时必须走 B 模式重建，
+    否则产物里会重新出现 "[ZENODO DOI TO BE COMPLETED]"（编辑第一页就看见）。
+    """
+    cmd = [sys.executable, BUILD]
+    if b_mode:
+        cmd.append("--b-mode")
+    r = subprocess.run(cmd, cwd=REPO,
                        capture_output=True, text=True, encoding="utf-8",
                        errors="replace")
     sys.stdout.write(r.stdout or "")
@@ -181,6 +188,30 @@ def rebuild():
         sys.stderr.write(r.stderr or "")
         return False
     return True
+
+
+def _git_identity():
+    """读取本仓库里用户自己声明的 git 身份。
+
+    🔴 2026-11-22 新增
+    ------------------------------------------------------------------
+    之前每次清单都问"回我你的姓名和邮箱"，连续 11 天没落地 —— 属铁律 21
+    说的"连续多天零落地 = 我给的作业还有摩擦"。
+    修复思路：**姓名不必手打**。用户在自己机器上执行 `git config user.name`
+    声明过的名字就是他本人的署名首选，这是他自己写下的、不是我们臆造的。
+    从 git config 读出来让用户**确认或改**，比每次从零输入成本低一个数量级。
+
+    ⚠️ 注意：git email 常是 GitHub 的 noreply 地址（<id>+<login>@users.noreply.github.com），
+    **不能直接当通讯邮箱投稿** —— 那是给 GitHub 用的，不保证能收信。
+    所以这里只取姓名；邮箱仍须用户给一个真实可收信的地址。
+    """
+    try:
+        r = subprocess.run(["git", "config", "user.name"], cwd=REPO,
+                           capture_output=True, text=True, timeout=20)
+        name = (r.stdout or "").strip()
+        return name if r.returncode == 0 and name else None
+    except Exception:
+        return None
 
 
 def main():
@@ -192,6 +223,8 @@ def main():
     ap.add_argument("--affiliation", default=None)
     ap.add_argument("--doi", default=None)
     ap.add_argument("--check", action="store_true", help="只看状态，不改文件")
+    ap.add_argument("--from-git", action="store_true",
+                    help="作者姓名取自本仓库 git config user.name（用户自己声明的）")
     args = ap.parse_args()
 
     ident = load()
@@ -218,11 +251,24 @@ def main():
 
     # --- 写入单一源（只写本次显式传入的字段）---
     changed = []
+    if args.from_git:
+        _gn = _git_identity()
+        if not _gn:
+            print("[FAIL] 读不到 git config user.name，请改用 --author 显式传入")
+            return 2
+        ident["authors"] = [_gn]
+        changed.append("authors")
     if args.author:
         ident["authors"] = [a.strip() for a in args.author if a.strip()]
         changed.append("authors")
     if args.corr_name is not None:
         ident["corresponding_author_name"] = args.corr_name.strip()
+        changed.append("corresponding_author_name")
+    elif ident.get("authors"):
+        # 通讯作者默认 = 第一作者（本人）。
+        # 这是**默认**而非臆造：署名顺序由用户定，第一作者是通讯作者是期刊常规做法，
+        # 用户只需再给一个邮箱即可；不满意可显式 --corr-name 覆盖。
+        ident["corresponding_author_name"] = ident["authors"][0]
         changed.append("corresponding_author_name")
     if args.corr_email is not None:
         ident["corresponding_author_email"] = args.corr_email.strip()
@@ -255,7 +301,8 @@ def main():
 
     # --- 重建 Word 稿 ---
     print("→ 重建投稿 Word 稿 …")
-    if not rebuild():
+    # DOI 还没拿到 → 走 B 模式（零 DOI 占位符，用完整陈述句替代）
+    if not rebuild(b_mode=not ident.get("zenodo_doi")):
         print("[FAIL] Word 稿重建失败（自检未过）；单一源已写入，可修好后重跑")
         return 3
 
