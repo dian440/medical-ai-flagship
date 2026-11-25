@@ -514,11 +514,28 @@ def main():
 
     corr_name = str(ident.get("corresponding_author_name") or "").strip()
     corr_email = str(ident.get("corresponding_author_email") or "").strip()
+    # 🔴 2026-11-25 修复（真实缺陷 · desk-check 风险）：
+    #   旧逻辑只在 corr_name 与 corr_email **都**非空时才写真值，邮箱一空就退回
+    #   "[NAME TO BE FILLED] [EMAIL TO BE FILLED]" —— 连已经填好的姓名也被占位符覆盖。
+    #   而自检那行 `if (corr_name and corr_email) and n_corr_ph:` 因邮箱为空而短路，
+    #   **通讯占位符检查被整段跳过** → 带占位符的稿子照样产出（恒真断言 = 没断言）。
+    #   实测：2026-11-25 版的 B 模式 docx 第 1 页仍印着
+    #   "Corresponding author: [NAME TO BE FILLED] [EMAIL TO BE FILLED]"（2 处）。
+    #
+    #   正确做法（BMC 官方流程）：**邮箱属于投稿系统的 author information 字段**，
+    #   稿件标题页给出真实姓名 + 真实单位即可；编辑在系统里看通讯邮箱。
+    #   已发表 BMC Medical Imaging 文章（如 10.1186/s12880-026-02945-5）的
+    #   "Correspondence to [Name]" 也是出版商从系统元数据生成的。
     if corr_name and corr_email:
-        corr_line = "Corresponding author: %s %s" % (corr_name, corr_email)
+        corr_line = "Corresponding author: %s, %s (%s)" % (corr_name, corr_email,
+                                                         affiliation_text)
+    elif corr_name:
+        corr_line = ("Corresponding author: %s, %s"
+                     % (corr_name, affiliation_text))
     elif corr_email:
         corr_line = "Corresponding author: %s" % corr_email
     else:
+        # 姓名与邮箱都没有 —— 这是唯一该出现占位符的场景（非 B 模式下的提醒）。
         corr_line = "Corresponding author: [NAME TO BE FILLED] [EMAIL TO BE FILLED]"
 
     doi = str(ident.get("zenodo_doi") or "").strip()
@@ -790,8 +807,16 @@ def main():
         if n_name_ph < 1:
             print("[FAIL] 未填作者名，作者占位符数量异常：%d" % n_name_ph)
             return 3
-    if (corr_name and corr_email) and n_corr_ph:
-        print("[FAIL] 已填通讯作者，但 docx 仍有 %d 处通讯占位符" % n_corr_ph)
+    # 🔴 2026-11-25 修复：旧写法 `if (corr_name and corr_email) and n_corr_ph:`
+    #   在邮箱为空时短路 → 通讯占位符检查整段被跳过（恒真断言 = 没断言）。
+    #   现在改为：**只要姓名已填，就不许出现通讯占位符**；
+    #   B 模式下更严格 —— 任何 TO BE FILLED 占位符都不允许留在要上传的文件里。
+    if corr_name and n_corr_ph:
+        print("[FAIL] 已填通讯作者姓名，但 docx 仍有 %d 处通讯占位符" % n_corr_ph)
+        return 3
+    if b_mode and n_corr_ph:
+        print("[FAIL] B 模式下 docx 仍有 %d 处通讯占位符"
+              "（B 模式要求投稿件零占位符）" % n_corr_ph)
         return 3
 
     print("[OK] 投稿 Word 稿已生成")
@@ -808,11 +833,17 @@ def main():
         left = []
         if not authors:
             left.append("作者姓名")
-        if not (corr_name and corr_email):
-            left.append("通讯作者姓名/邮箱")
+        if not corr_name:
+            left.append("通讯作者姓名")
+        if not corr_email:
+            # 🔴 2026-11-25：邮箱属投稿系统 author information 字段，**不阻塞稿件**。
+            left.append("通讯邮箱（填在投稿系统里，非稿件）")
         if not doi:
             left.append("Zenodo DOI")
-        print("     仍为占位符（需用户填）：%s" % "、".join(left))
+        print("     待补项：%s" % "、".join(left))
+        if b_mode:
+            print("     ✅ B 模式：稿件本身零占位符，可直接上传；"
+                  "上面这些只需填进投稿系统的对应字段")
     return 0
 
 

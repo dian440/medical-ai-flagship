@@ -37,6 +37,12 @@ CHECKS = [
     ("核验链 · 图上数字",        "verify_figures.py",         "全部通过"),
     ("核验链 · 表内数字",        "verify_tables.py",          "全部通过"),
     ("核验链 · 可读性",          "verify_readability.py",     "全部通过"),
+    # 🔴 2026-11-25 新增：投稿 Word 稿占位符守卫。
+    #   起因：build_submission_docx.py 的自检里通讯占位符检查会短路，
+    #   导致 11-25 版 B 模式 docx 第 1 页仍印着
+    #   "Corresponding author: [NAME TO BE FILLED] [EMAIL TO BE FILLED]" 却照样 exit 0。
+    #   这里独立复核**最终产出的 docx**，是投稿前最后一道闸。
+    ("投稿稿 · 占位符",           "verify_submission_placeholders.py", "零占位符"),
     ("终审 · 86 项",            "final_audit.py",            "无阻塞项"),
     ("审稿闸门 · 6 道",          "reviewer_gate.py",          "阻塞项 0 条"),
     ("元数据 · 50 项",          "verify_repo_metadata.py",   "失败 0"),
@@ -122,20 +128,31 @@ def main():
         import json
         with open(ident_path, encoding="utf-8") as f:
             ident = json.load(f)
-        missing = []
-        if not (ident.get("authors") or []):
-            missing.append("作者姓名")
-        if not ident.get("corresponding_author_name"):
-            missing.append("通讯作者姓名")
-        if not ident.get("corresponding_author_email"):
-            missing.append("通讯作者邮箱")
-        if missing:
-            print("⚠️ 仍待填：%s" % "、".join(missing))
-            print("   → 填完跑：python code/fill_submission_identity.py --help")
-            failed.append("投稿身份（作者/通讯）")
-        else:
-            print("✅ 作者 %d 位 ｜ 通讯 %s"
-                  % (len(ident["authors"]), ident["corresponding_author_email"]))
+            missing = []
+            if not (ident.get("authors") or []):
+                missing.append("作者姓名")
+            if not ident.get("corresponding_author_name"):
+                missing.append("通讯作者姓名")
+            if missing:
+                print("❌ 稿件必填项缺失：%s" % "、".join(missing))
+                print("   → 填完跑：python code/fill_submission_identity.py --help")
+                failed.append("投稿身份（稿件字段）")
+            else:
+                print("✅ 稿件字段完整：作者 %d 位 ｜ 通讯作者姓名 %s"
+                      % (len(ident["authors"]),
+                         ident.get("corresponding_author_name")))
+            # 🔴 2026-11-25 口径修正：
+            #   **通讯邮箱不填在稿件里** —— BMC 的"Author information"字段
+            #   （Full names and email addresses of all co-authors）在**投稿系统**里收，
+            #   稿件标题页给真实姓名 + 真实单位即可（已发表 BMC Med Imag 文章同此做法，
+            #   出版商从系统元数据生成 "Correspondence to [Name]"）。
+            #   所以它**不再是投稿阻塞项**，但投稿当天必须手填，漏填系统会拦。
+            if not ident.get("corresponding_author_email"):
+                print("ℹ️  通讯邮箱未预填 —— 不阻塞投稿，投稿当天在系统的")
+                print("    「Corresponding author」字段手填即可（务必用能收信的地址，"
+                      "编辑部会验证）")
+            else:
+                print("✅ 通讯邮箱：%s" % ident["corresponding_author_email"])
         # Zenodo DOI 单独说明：B 模式下**不阻塞投稿**（Word 稿零占位符），
         # 但仍应尽快补上 —— 编辑 desk-check 可能追问存档 DOI。
         if not ident.get("zenodo_doi"):
