@@ -172,7 +172,22 @@ def parse_references():
 
 
 def parse_figure_legends():
-    """从图题终稿里取出 Figure 0–4 的英文图题（投稿用，不要中文对照）。"""
+    """从图题终稿里取出 Figure 0–4 的英文图题（投稿用，不要中文对照）。
+
+    🔴 2026-11-29 修复（真实缺陷 · 编辑可见）：
+      旧逻辑只跳过"整行都是粗体"的标题行（`startswith("**Figure") and endswith("**")`），
+      于是产生两个可见错误：
+        ① Figure 0 的粗体行后面还跟着正文（`**Figure 0 | Graphical abstract.** The study
+           question ...`），行尾不是 `**` → 没被跳过 → 图题里残留 "Figure 0 | " 前缀，
+           Word 稿印成 **"Figure 0 | Figure 0 | Graphical abstract. ..."**（重复标签）。
+        ② Figure 1–4 的粗体行**整行被丢弃** → 图题的**标题句整个丢失**
+           （Word 稿里只剩 "Figure 1 | Top row: ..."，没有标题），
+           违反 BMC 官方要求「figure titles ... should be provided in the main manuscript」。
+        ③ 分隔线 `---` 被当成正文吞进 Figure 4 图题末尾 → Word 稿印出 " ---"。
+      正确做法：把粗体标题行**转成纯文本并保留**，只去掉 `**Figure N | ` 前缀与 `**` 标记；
+      并跳过 `---` 分隔线。这样 5 条图题格式统一（"Figure N | 标题句. 正文…"），
+      标题句仍在正文里（符合 BMC：标题与图注都放 main manuscript）。
+    """
     txt = B.read("图题_Figure1-4_终稿.md")
     out = {}
     cur = None
@@ -192,13 +207,28 @@ def parse_figure_legends():
                 cur = None
                 buf = []
                 continue
-            if line.startswith("**Figure") and line.rstrip().endswith("**"):
+            if line.strip() == "---":
+                continue
+            if line.startswith("**Figure"):
+                # 标题行：去掉 "**Figure N | " 前缀与 ** 标记，保留标题句本身
+                s = re.sub(r"^\*\*Figure \d \| ", "", line)
+                s = s.replace("**", "")
+                buf.append(s)
                 continue
             if line.strip().startswith("*(Graphical abstract is optional"):
                 continue
             buf.append(line)
     if cur:
         out[cur] = " ".join(" ".join(buf).split())
+    # 🔴 2026-11-29：把残留的 "Figure N | " 标签**剥离**（而非只在自检里报错）。
+    #   旧逻辑下 Figure 0 的粗体行未被跳过 → 图题里残留 "**Figure 0 | Graphical abstract.**"，
+    #   Word 稿拼上外层标签后印成 "Figure 0 | Figure 0 | Graphical abstract. …"。
+    #   标题行本身已在上面转成纯文本，这里再兜一层：若某条图题仍以 "Figure N | " 开头，
+    #   说明有第二处标签残留 → 剥掉它，保证最终只印一个 "Figure N | "。
+    for _k in list(out):
+        _m = re.match(r"^(Figure \d) \| ", out[_k])
+        if _m:
+            out[_k] = out[_k][_m.end():]
     return out
 
 
@@ -578,6 +608,36 @@ def main():
     for f in ("Figure 0", "Figure 1", "Figure 2", "Figure 3", "Figure 4"):
         if f not in legends or len(legends[f]) < 120:
             print("[FAIL] 图题缺失或过短：%s" % f)
+            return 2
+        # 🔴 2026-11-29 新增：图题自检（防回归，见 parse_figure_legends 的修复说明）
+        #   ① 不得残留 "Figure N |" 标签 → Word 稿会印成 "Figure 0 | Figure 0 | …"
+        #   ② 不得吞入 markdown 分隔线 → Word 稿会印出 " ---"
+        #   ③ 必须含标题句（标题必须在 main manuscript，BMC 官方要求）
+        #   ④ 图注词数 ≤ 300（BMC 官方上限）
+        #   ⚠️ 断言必须落在**最终渲染文本**上，而不是中间结构：
+        #      旧逻辑的残留是 "**Figure 0 | Graphical abstract.**"（带 ** 标记），
+        #      只查 startswith("Figure 0") 会漏掉它 → 恒真断言 = 没断言。
+        _lg = legends[f]
+        _plain = _lg.replace("**", "")          # 渲染后可见文本
+        if _plain.startswith(f + " | "):
+            print("[FAIL] 图题残留重复标签 '%s | %s | …'：%s" % (f, f, f))
+            return 2
+        if "---" in _lg:
+            print("[FAIL] 图题吞入 markdown 分隔线：%s" % f)
+            return 2
+        # 标题句 = 首个句点之前的部分；必须是像标题的短语（≥2 词、≤15 词，BMC 上限）
+        #   ⚠️ 下限取 2 词：Figure 0 的正式标题就是 "Graphical abstract."（2 词）。
+        _head = _plain.split(".")[0].strip()
+        _hw = len(re.findall(r"[A-Za-z][A-Za-z'\-]*", _head))
+        if _hw < 2:
+            print("[FAIL] 图题标题句缺失或过短（%d 词）：%s → %r" % (_hw, f, _head[:60]))
+            return 2
+        if _hw > 15:
+            print("[FAIL] 图题标题句 %d 词，超过 BMC 上限 15：%s" % (_hw, f))
+            return 2
+        _lw = len(re.findall(r"[A-Za-z][A-Za-z'\-]*", _lg))
+        if _lw > 300:
+            print("[FAIL] 图题词数 = %d，超过 BMC 上限 300：%s" % (_lw, f))
             return 2
 
     decl_items, ai_text = split_declarations(decl_raw)
