@@ -58,6 +58,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import zlib
 from collections import defaultdict
 from pathlib import Path
 
@@ -75,6 +76,34 @@ N_BINS = 10
 DATASETS = ["NIH", "KEM", "VIN"]
 LABELS = ["PNEUMONIA", "NORMAL"]
 MODELS = ["NIH", "CHEX", "MIMIC_CH", "MIMIC_NB"]
+
+
+# ─────────────────────────────────────────────────────────────
+# 🔴 铁律 41（补 2026-12-04）：禁用 Python 内置 hash() 派生随机种子
+# ─────────────────────────────────────────────────────────────
+# 为什么改：原代码用 `hash((m, d, lab)) % 10000` 派生每个组合的 RNG 种子。
+# 但 CPython 对 **str 的 hash 在每个进程启动时随机加盐**（PYTHONHASHSEED 未固定时），
+# 于是同一个脚本每次跑出来的重采样流都不同 → **脚本不可复现**。
+#
+# 2026-12-04 实测（同一份代码、同一个 commit，只改 PYTHONHASHSEED）：
+#   PYTHONHASHSEED=1 → 样本量份额 14.01% / p=0.1094（!!）
+#   PYTHONHASHSEED=2 → 样本量份额 12.50% / p=0.03125
+#   PYTHONHASHSEED=3 → 样本量份额 12.26% / p=0.03125
+#   PYTHONHASHSEED=4 → 样本量份额 14.12% / p=0.03125
+#   PYTHONHASHSEED=5 → 样本量份额 13.00% / p=0.03125
+#   默认（随机加盐） → 12.2% ~ 14.1% 之间漂移，**p 值会在 0.031 与 0.109 之间跳**
+#
+# 🔴 危害等级：这是一份**公开存档**（GitHub 公开仓 + Zenodo ZIP）里的脚本，
+#   审稿人/复现者跑它会拿到与存档 JSON 不同的数字 —— 可复现性直接崩。
+#   （论文正文的头条数字来自 results/noise_baseline.json，那份脚本只用固定整数种子，
+#    不受此影响；受影响的是 P0 对照实验的分解比例与逐对翻转率。）
+#
+# 修法：用 **与进程无关的稳定哈希**（zlib.crc32）替代内置 hash()。
+#   CRC32 是标准算法、跨进程跨平台确定 → 同一份代码永远给出同一批数字。
+def stable_seed_offset(*parts) -> int:
+    """把任意 key 映射成 [0, 10000) 的确定性整数偏移（替代 hash()）。"""
+    key = "|".join(str(p) for p in parts).encode("utf-8")
+    return zlib.crc32(key) % 10000
 
 # 交换性零假设下的解析期望：3 个数据集的全序共 3! = 6 种，
 # 只有 1 种与原序一致 → 排序"有任何改变"的期望 = 1 - 1/3! = 5/6 = 0.833333...
@@ -345,7 +374,7 @@ def main() -> int:
                 full_calib[d] = calib_stats(y, s)
 
                 # ---- C. matched（n=169 + 共同先验）----
-                rng_c = np.random.default_rng(SEED + hash((m, d, lab)) % 10000)
+                rng_c = np.random.default_rng(SEED + stable_seed_offset(m, d, lab))
                 eces_c, orders_c = [], []
                 for _ in range(N_REPS):
                     outp = resample_to_prior(y, s, matched_prior, n_target, rng_c)
@@ -368,7 +397,7 @@ def main() -> int:
                     C_mat[d] = None
 
                 # ---- B. native169（n=169 + 原生先验）：纯样本量对照臂 ----
-                rng_b = np.random.default_rng(SEED + 7 + hash((m, d, lab)) % 10000)
+                rng_b = np.random.default_rng(SEED + 7 + stable_seed_offset(m, d, lab))
                 eces_b = []
                 for _ in range(N_REPS):
                     outp = subsample_native(y, s, n_target, rng_b)
@@ -389,7 +418,7 @@ def main() -> int:
 
                 # ---- D/E. 完美校准地板：标签取 y~Bernoulli(s) ----
                 for cond, tgt_prior in (("D", prior), ("E", matched_prior)):
-                    rng_f = np.random.default_rng(SEED + 13 + hash((m, d, lab)) % 10000)
+                    rng_f = np.random.default_rng(SEED + 13 + stable_seed_offset(m, d, lab))
                     eces_f = []
                     for _ in range(N_REPS):
                         outp = resample_to_prior(y, s, tgt_prior, n_target, rng_f)
@@ -422,7 +451,7 @@ def main() -> int:
             best_raw = raw_order[0]
 
             # 重跑 C 一次并保留每次重复的三库 ECE，用于排序统计量重构
-            rng_c2 = np.random.default_rng(SEED + 21 + hash((m, d, lab)) % 10000)
+            rng_c2 = np.random.default_rng(SEED + 21 + stable_seed_offset(m, d, lab))
             per_rep = []
             for d in DATASETS:
                 y, s = preds[(m, d, lab)]
@@ -637,12 +666,26 @@ def write_markdown(o: dict) -> None:
         "",
         "## 三、逐对翻转率",
         "",
-        "| 配对 | 翻转率 | Monte Carlo 95% CI |",
-        "|---|---|---|",
+        # 🔴 铁律 42（补 2026-12-04）：这一列的 CI 是**零假设基线率**的区间，不是观测翻转率的区间。
+        # 原因：rate_diff_mc() 里的 sims = Binomial(valid, p0)/valid，p0 = 交换性地板，
+        #       所以该区间只由 (valid, p0) 决定 → 三个配对的 valid 同为 4000 → **三行区间必然相同**。
+        # 原表头写成 "Monte Carlo 95% CI" 紧跟在「翻转率」后面，读者会误以为是翻转率的 CI；
+        # 更糟的是 NIH_vs_VIN / KEM_vs_VIN 的点估计落在该区间**之外**（45.2% ∉ [82.2%, 84.5%]），
+        # 一个真区间绝不可能不含自己的点估计 —— 属于会被审稿人当场抓住的自相矛盾。
+        # 修法：表头写明是「零假设基线率的 MC 95% CI」，并补一列显式的「观测率是否超出该区间」。
+        "| 配对 | 观测翻转率 | 零假设基线率的 MC 95% CI | 观测率是否超出该区间 |",
+        "|---|---|---|---|",
     ]
     for k, v in s["pairwise_flip_rates"].items():
         lo, hi = v["mc_ci95"]
-        lines.append(f"| {k} | {v['flip_rate']*100:.1f}% | [{lo*100:.1f}%, {hi*100:.1f}%] |")
+        exceeds = "是" if (v["flip_rate"] < lo or v["flip_rate"] > hi) else "否"
+        lines.append(f"| {k} | {v['flip_rate']*100:.1f}% | [{lo*100:.1f}%, {hi*100:.1f}%] | {exceeds} |")
+    lines += [
+        "",
+        "> 注：中间一列是**零假设基线率**（交换性地板 1−1/3! = 83.3%）的 Monte Carlo 95% 区间，"
+        "由 (n_valid, 基线率) 唯一决定 —— 三个配对的 n_valid 同为 4000，故三行区间相同。"
+        "**它不是观测翻转率的置信区间**；观测率的推断由第四节的数据集层面符号翻转检验承担。",
+    ]
     sf = s["sign_flip_test_on_8_combo_rate_diffs"]
     lines += [
         "",
